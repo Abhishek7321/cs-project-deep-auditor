@@ -2,7 +2,7 @@ import "dotenv/config";
 import { z } from "zod";
 
 const envSchema = z.object({
-  PORT: z.coerce.number().int().positive().default(5000),
+  PORT: z.coerce.number().int().positive().default(5050),
   DATABASE_URL: z
     .string()
     .min(1, "DATABASE_URL is required for Neon Serverless PostgreSQL"),
@@ -12,7 +12,7 @@ const envSchema = z.object({
   GROQ_API_KEY: z
     .string()
     .min(1, "GROQ_API_KEY is required for Free Multi-Model mode"),
-  FRONTEND_URL: z.string().url().default("http://localhost:5173"),
+  FRONTEND_URL: z.string().min(1).default("http://localhost:5173"),
 });
 
 const parsed = envSchema.safeParse(process.env);

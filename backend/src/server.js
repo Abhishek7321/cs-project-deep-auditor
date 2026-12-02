@@ -8,20 +8,27 @@ import projectRoutes from "./routes/projectRoutes.js";
 
 const app = express();
 
-const allowedOrigins = env.FRONTEND_URL.split(",").map((u) => u.trim());
+const allowedOrigins = (process.env.FRONTEND_URL || env.FRONTEND_URL)
+  .split(",")
+  .map((u) => u.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
 
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (
-        !origin ||
-        allowedOrigins.includes(origin) ||
-        /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)
-      ) {
-        callback(null, true);
-      } else {
-        callback(new Error(`CORS blocked origin: ${origin}`));
+      if (!origin) {
+        return callback(null, true);
       }
+      const normalized = origin.replace(/\/+$/, "");
+      if (
+        normalized === "http://localhost:5173" ||
+        allowedOrigins.includes(normalized) ||
+        /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(normalized) ||
+        /^https:\/\/[a-zA-Z0-9.-]+\.(netlify\.app|vercel\.app)$/.test(normalized)
+      ) {
+        return callback(null, true);
+      }
+      return callback(new Error(`CORS blocked origin: ${origin}`));
     },
     credentials: true,
     allowedHeaders: ["Content-Type", "x-anthropic-key", "x-claude-api-key"],
@@ -103,8 +110,10 @@ app.use((err, _req, res, _next) => {
   });
 });
 
-app.listen(env.PORT, () => {
+const PORT = Number(process.env.PORT) || env.PORT || 5050;
+
+app.listen(PORT, "0.0.0.0", () => {
   console.log(
-    `CS Report Analyser backend listening on http://localhost:${env.PORT}`
+    `CS Report Analyser backend listening on http://0.0.0.0:${PORT}`
   );
 });

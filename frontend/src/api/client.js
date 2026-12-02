@@ -1,5 +1,15 @@
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5050";
+const API_URL = (
+  import.meta.env.VITE_API_URL || "http://localhost:5050"
+).replace(/\/+$/, "");
 const ANTHROPIC_KEY_STORAGE = "cs_auditor_anthropic_key";
+
+export async function checkBackendHealth() {
+  const res = await fetch(`${API_URL}/health`);
+  if (!res.ok) {
+    throw new Error(`Health check failed (${res.status})`);
+  }
+  return res.json();
+}
 
 export function getStoredAnthropicKey() {
   return sessionStorage.getItem(ANTHROPIC_KEY_STORAGE) || "";
