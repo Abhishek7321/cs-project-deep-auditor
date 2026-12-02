@@ -84,11 +84,17 @@ function withTimeout(promise, ms, label) {
 }
 
 function isRateLimitOrTransientError(error) {
-  const status = error?.status ?? error?.statusCode;
-  const message = (error?.message || "").toLowerCase();
+  const status =
+    error?.status ??
+    error?.statusCode ??
+    error?.code ??
+    error?.error?.code;
+  const errorStatus = String(error?.error?.status || "").toUpperCase();
+  const message = String(error?.message || "").toLowerCase();
   return (
     status === 429 ||
     status === 503 ||
+    errorStatus === "UNAVAILABLE" ||
     error?.name === "ServerError" ||
     message.includes("429") ||
     message.includes("503") ||
@@ -101,6 +107,56 @@ function isRateLimitOrTransientError(error) {
     message.includes("resource_exhausted") ||
     message.includes("timeout") ||
     message.includes("timed out")
+  );
+}
+
+const ROLE_FALLBACK_CHAINS = {
+  ARCHITECT: [
+    { provider: "gemini", model: "gemini-3.8-flash" },
+    { provider: "gemini", model: "gemini-3.5-flash-lite" },
+    { provider: "groq", model: "qwen/qwen3.8-27b" },
+    { provider: "groq", model: "openai/gpt-oss-120b" },
+  ],
+  DOMAIN_ANALYST: [
+    { provider: "groq", model: "qwen/qwen3.8-27b" },
+    { provider: "gemini", model: "gemini-3.5-flash-lite" },
+    { provider: "groq", model: "openai/gpt-oss-120b" },
+  ],
+  INQUISITOR: [
+    { provider: "groq", model: "openai/gpt-oss-120b" },
+    { provider: "gemini", model: "gemini-3.5-flash-lite" },
+    { provider: "groq", model: "qwen/qwen3.8-27b" },
+  ],
+  CRITIC: [
+    { provider: "gemini", model: "gemini-3.5-flash-lite" },
+    { provider: "groq", model: "qwen/qwen3.8-27b" },
+    { provider: "groq", model: "openai/gpt-oss-120b" },
+  ],
+};
+
+async function invokeCandidate(candidate, { systemPrompt, userPrompt, pdfBase64 }) {
+  const key = `${candidate.provider}:${candidate.model}`;
+  if (candidate.provider === "gemini") {
+    return withTimeout(
+      invokeGemini({
+        model: candidate.model,
+        systemPrompt,
+        userPrompt,
+        pdfBase64,
+      }),
+      35000,
+      key
+    );
+  }
+  // Groq is text-only: strip binary pdfBase64 and use text corpus in userPrompt
+  return withTimeout(
+    invokeGroq({
+      model: candidate.model,
+      systemPrompt,
+      userPrompt,
+    }),
+    35000,
+    key
   );
 }
 
@@ -211,6 +267,8 @@ export async function callStructuredLLM({
   let rawText = "";
   let providerUsed = "";
   let modelUsed = "";
+  let activeCandidate = null;
+  let candidateChain = [];
 
   if (isByok) {
     modelUsed = CLAUDE_ROUTING[role] ?? "claude-sonnet-5-5";
@@ -223,84 +281,50 @@ export async function callStructuredLLM({
       pdfBase64,
     });
   } else {
-    const route = FREE_ROUTING[role];
-    if (!route) {
+    candidateChain = ROLE_FALLBACK_CHAINS[role];
+    if (!candidateChain) {
       throw new Error(`Unknown LLM role: ${role}`);
     }
 
-    const routeKey = `${route.provider}:${route.model}`;
-    const openUntil = circuitOpenUntil.get(routeKey);
-    const isCircuitOpen = Boolean(openUntil && Date.now() < openUntil);
+    const now = Date.now();
+    const availableCandidates = candidateChain.filter((c) => {
+      const openUntil = circuitOpenUntil.get(`${c.provider}:${c.model}`);
+      return !openUntil || now >= openUntil;
+    });
+    const toTry =
+      availableCandidates.length > 0 ? availableCandidates : candidateChain;
 
-    if (isCircuitOpen && route.model !== FALLBACK_GEMINI_MODEL) {
-      modelUsed = FALLBACK_GEMINI_MODEL;
-      providerUsed = `gemini:${FALLBACK_GEMINI_MODEL} (circuit-open)`;
-      rawText = await withTimeout(
-        invokeGemini({
-          model: FALLBACK_GEMINI_MODEL,
-          systemPrompt,
-          userPrompt,
-          pdfBase64,
-        }),
-        45000,
-        `gemini:${FALLBACK_GEMINI_MODEL} (circuit-open)`
-      );
-    } else {
+    let lastError = null;
+    for (let i = 0; i < toTry.length; i += 1) {
+      const candidate = toTry[i];
+      const key = `${candidate.provider}:${candidate.model}`;
       try {
-        modelUsed = route.model;
-        providerUsed = routeKey;
-        if (route.provider === "gemini") {
-          rawText = await withTimeout(
-            invokeGemini({
-              model: route.model,
-              systemPrompt,
-              userPrompt,
-              pdfBase64,
-            }),
-            30000,
-            routeKey
-          );
-        } else {
-          rawText = await withTimeout(
-            invokeGroq({
-              model: route.model,
-              systemPrompt,
-              userPrompt,
-            }),
-            30000,
-            routeKey
-          );
-        }
-      } catch (error) {
-        const isTransient = isRateLimitOrTransientError(error);
-        const shouldFailover =
-          route.provider === "groq" ||
-          (route.model !== FALLBACK_GEMINI_MODEL && isTransient);
-
-        if (!shouldFailover) {
-          throw error;
-        }
-
-        if (isTransient && route.model !== FALLBACK_GEMINI_MODEL) {
-          circuitOpenUntil.set(routeKey, Date.now() + CIRCUIT_OPEN_MS);
-          console.warn(
-            `[llmGateway] Circuit opened for ${routeKey} for 5 minutes (${error.message}). Routing to ${FALLBACK_GEMINI_MODEL}...`
-          );
-        } else {
-          console.warn(
-            `[llmGateway] ${providerUsed} failed (${error.message}). Failing over to ${FALLBACK_GEMINI_MODEL}...`
-          );
-        }
-
-        modelUsed = FALLBACK_GEMINI_MODEL;
-        providerUsed = `gemini:${FALLBACK_GEMINI_MODEL} (failover)`;
-        rawText = await invokeGemini({
-          model: FALLBACK_GEMINI_MODEL,
+        rawText = await invokeCandidate(candidate, {
           systemPrompt,
           userPrompt,
           pdfBase64,
         });
+        activeCandidate = candidate;
+        modelUsed = candidate.model;
+        providerUsed =
+          i === 0 && availableCandidates.length === candidateChain.length
+            ? key
+            : `${key} (failover)`;
+        break;
+      } catch (error) {
+        lastError = error;
+        if (!isRateLimitOrTransientError(error)) {
+          throw error;
+        }
+        circuitOpenUntil.set(key, Date.now() + CIRCUIT_OPEN_MS);
+        console.warn(
+          `[llmGateway] Circuit opened for ${key} for 5m (${error.message}). Trying next provider...`
+        );
       }
+    }
+
+    if (!activeCandidate) {
+      throw lastError || new Error(`All providers failed for role ${role}`);
     }
   }
 
@@ -330,49 +354,47 @@ export async function callStructuredLLM({
         60000,
         `anthropic:${modelUsed} (retry)`
       );
-    } else if (providerUsed.startsWith("groq:")) {
-      try {
-        retryText = await withTimeout(
-          invokeGroq({
-            model: modelUsed,
-            systemPrompt,
-            userPrompt: repairPrompt,
-          }),
-          30000,
-          `groq:${modelUsed} (retry)`
-        );
-      } catch {
-        modelUsed = FALLBACK_GEMINI_MODEL;
-        providerUsed = `gemini:${FALLBACK_GEMINI_MODEL} (failover)`;
-        retryText = await withTimeout(
-          invokeGemini({
-            model: FALLBACK_GEMINI_MODEL,
+    } else {
+      const retryCandidates = [
+        activeCandidate,
+        ...candidateChain.filter(
+          (c) =>
+            `${c.provider}:${c.model}` !==
+            `${activeCandidate.provider}:${activeCandidate.model}`
+        ),
+      ];
+      let retryErr = null;
+      for (const candidate of retryCandidates) {
+        try {
+          retryText = await invokeCandidate(candidate, {
             systemPrompt,
             userPrompt: repairPrompt,
             pdfBase64,
-          }),
-          45000,
-          `gemini:${FALLBACK_GEMINI_MODEL} (retry failover)`
-        );
+          });
+          modelUsed = candidate.model;
+          providerUsed = `${candidate.provider}:${candidate.model} (retried)`;
+          retryErr = null;
+          break;
+        } catch (err) {
+          retryErr = err;
+          if (isRateLimitOrTransientError(err)) {
+            circuitOpenUntil.set(
+              `${candidate.provider}:${candidate.model}`,
+              Date.now() + CIRCUIT_OPEN_MS
+            );
+          }
+        }
       }
-    } else {
-      retryText = await withTimeout(
-        invokeGemini({
-          model: modelUsed,
-          systemPrompt,
-          userPrompt: repairPrompt,
-          pdfBase64,
-        }),
-        45000,
-        `gemini:${modelUsed} (retry)`
-      );
+      if (retryErr) {
+        throw retryErr;
+      }
     }
 
     const parsedRetry = parseAndRepairJson(retryText);
     const validatedRetry = zodSchema.parse(parsedRetry);
     return {
       data: validatedRetry,
-      providerUsed: `${providerUsed} (retried)`,
+      providerUsed,
       modelUsed,
       durationMs: Date.now() - start,
     };
