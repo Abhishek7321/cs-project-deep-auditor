@@ -14,12 +14,15 @@ import dagre from "dagre";
 import {
   AlertTriangle,
   ArrowDown,
+  ChevronLeft,
+  ChevronRight,
   Cpu,
   FileSearch,
   Flame,
   GitBranch,
   Layers,
   MapPin,
+  Pause,
   Play,
   RotateCcw,
   ShieldCheck,
@@ -55,6 +58,116 @@ function formatCompactCitation(rawCitation) {
     return `P.${pageMatch[1].padStart(2, "0")}`;
   }
   return rawCitation;
+}
+
+function detectExecutionPattern(sub) {
+  const text = `${sub?.name || ""} ${sub?.workflowDetail || ""} ${sub?.csMechanic || ""}`;
+  if (/(parallel|fan-?out|promise\.all|concurrent)/i.test(text)) {
+    return "PARALLEL_FANOUT";
+  }
+  if (/(loop|retry|critic|revision|conditional|fallback|failover)/i.test(text)) {
+    return "CONDITIONAL_LOOP";
+  }
+  return "SEQUENTIAL";
+}
+
+function buildTraceSequence(layers, project) {
+  const sequence = [
+    {
+      nodeId: "root",
+      parentLayerId: null,
+      level: 0,
+      pattern: "SEQUENTIAL",
+      label: project?.title || "Project Root",
+      summary:
+        project?.blueprint?.problemStatement ||
+        "End-to-end reconstructed CS project architecture.",
+      inspector: {
+        nodeId: "root",
+        title: project?.title,
+        pageCitation: `Page 1 (${project?.page_count} Pages)`,
+        technologies: project?.blueprint?.techStack || [],
+        pillars: ["DSA", "DBMS", "OS", "Computer Networks", "Security"],
+        overview:
+          project?.blueprint?.problemStatement ||
+          "End-to-end reconstructed CS project architecture.",
+        csMechanics:
+          project?.blueprint?.architectureFlow ||
+          "Click any functional layer node to inspect micro-workflows.",
+        bottlenecks:
+          project?.academic_critique?.academicGaps || [
+            "Review individual architectural layers for specific bottlenecks.",
+          ],
+      },
+    },
+  ];
+
+  const sortedLayers = [...layers]
+    .map((layer, idx) => ({ layer, idx }))
+    .sort(
+      (a, b) =>
+        (a.layer.executionOrder ?? a.idx) - (b.layer.executionOrder ?? b.idx)
+    );
+
+  for (const { layer, idx: lIdx } of sortedLayers) {
+    const layerId = `layer-${lIdx}`;
+    const seqLabel = String(lIdx + 1).padStart(2, "0");
+
+    sequence.push({
+      nodeId: layerId,
+      parentLayerId: "root",
+      level: 1,
+      pattern: "SEQUENTIAL",
+      label: `${seqLabel} · ${layer.layerName}`,
+      summary: layer.roleSummary,
+      inspector: {
+        nodeId: layerId,
+        title: `${seqLabel} · ${layer.layerName}`,
+        pageCitation: layer.pageCitation,
+        technologies: layer.technologies || [],
+        pillars: (layer.csPillarsInvolved || []).map((c) => c.pillar),
+        overview: layer.roleSummary,
+        csMechanics: (layer.subComponents || [])
+          .map((s) => `[${s.stepId}] ${s.name}\n${s.workflowDetail}`)
+          .join("\n\n"),
+        bottlenecks: [layer.keyBottleneck],
+      },
+    });
+
+    const sortedSubs = [...(layer.subComponents || [])]
+      .map((sub, sIdx) => ({ sub, sIdx }))
+      .sort(
+        (a, b) =>
+          (a.sub.executionOrder ?? a.sIdx) - (b.sub.executionOrder ?? b.sIdx)
+      );
+
+    for (const { sub, sIdx } of sortedSubs) {
+      const subId = `sub-${lIdx}-${sIdx}`;
+      sequence.push({
+        nodeId: subId,
+        parentLayerId: layerId,
+        level: 2,
+        pattern: detectExecutionPattern(sub),
+        label: `[${sub.stepId}] ${sub.name}`,
+        summary: sub.workflowDetail,
+        inspector: {
+          nodeId: subId,
+          parentLayerId: layerId,
+          title: `[${sub.stepId}] ${sub.name}`,
+          pageCitation: sub.pageCitation || layer.pageCitation,
+          technologies: sub.techUsed || [],
+          pillars: (layer.csPillarsInvolved || []).map((c) => c.pillar),
+          overview: sub.workflowDetail,
+          csMechanics: sub.csMechanic
+            ? `${sub.csMechanic}\n\n${sub.workflowDetail}`
+            : sub.workflowDetail,
+          bottlenecks: [layer.keyBottleneck],
+        },
+      });
+    }
+  }
+
+  return sequence;
 }
 
 function isCriticalBottleneck(text) {
@@ -228,8 +341,14 @@ export function resolveArchitecturalLayers(project) {
 function RootNode({ data }) {
   return (
     <div
-      className={`w-[260px] rounded-lg border border-[#E4E4E7] border-l-4 border-l-[#18181B] bg-white p-3.5 transition-colors ${
-        data.isSelected ? "ring-2 ring-[#18181B]/15" : ""
+      className={`w-[260px] rounded-lg border border-[#E4E4E7] border-l-4 border-l-[#18181B] bg-white p-3.5 transition-all duration-300 ${
+        data.isTraced
+          ? "ring-2 ring-[#18181B]/30 shadow-md"
+          : data.isDimmed
+            ? "opacity-45"
+            : data.isSelected
+              ? "ring-2 ring-[#18181B]/15"
+              : ""
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -265,7 +384,9 @@ function LayerNode({ data }) {
 
   let borderClass = "border-[#E4E4E7] hover:border-zinc-300";
   if (data.isTraced) {
-    borderClass = "border-[#18181B] ring-2 ring-[#18181B]/25";
+    borderClass = "border-[#18181B] ring-2 ring-[#18181B]/30 shadow-md";
+  } else if (data.isDimmed) {
+    borderClass = "border-[#E4E4E7] opacity-45";
   } else if (data.showRiskHeatmap && hasBottleneck) {
     borderClass = isCritical
       ? "border-rose-400 ring-2 ring-rose-500/15"
@@ -278,7 +399,7 @@ function LayerNode({ data }) {
 
   return (
     <div
-      className={`relative w-[264px] rounded-lg border bg-white p-3.5 pr-5 transition-all ${borderClass}`}
+      className={`relative w-[264px] rounded-lg border bg-white p-3.5 pr-5 transition-all duration-300 ${borderClass}`}
     >
       <Handle
         type="target"
@@ -358,16 +479,22 @@ function LayerNode({ data }) {
 
 function SubComponentNode({ data }) {
   const compactRef = formatCompactCitation(data.sub.pageCitation);
+  const pattern = data.pattern;
+
+  let stateClass = "border-[#E4E4E7] hover:border-zinc-300";
+  if (data.isTraced) {
+    stateClass = "border-[#18181B] ring-2 ring-[#18181B]/30 shadow-md";
+  } else if (data.isDimmed) {
+    stateClass = "border-[#E4E4E7] opacity-45";
+  } else if (data.isSelected) {
+    stateClass = "border-[#18181B] ring-2 ring-[#18181B]/10";
+  } else if (data.isExpanded) {
+    stateClass = "border-zinc-400";
+  }
 
   return (
     <div
-      className={`relative w-[256px] rounded-lg border bg-white p-3 pr-5 transition-colors ${
-        data.isSelected
-          ? "border-[#18181B] ring-2 ring-[#18181B]/10"
-          : data.isExpanded
-            ? "border-zinc-400"
-            : "border-[#E4E4E7] hover:border-zinc-300"
-      }`}
+      className={`relative w-[256px] rounded-lg border bg-white p-3 pr-5 transition-all duration-300 ${stateClass}`}
     >
       <Handle
         type="target"
@@ -381,11 +508,25 @@ function SubComponentNode({ data }) {
         className="!opacity-0"
       />
 
-      <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1 rounded border border-indigo-200/80 bg-[#EEF2FF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700">
-          <GitBranch className="h-2.5 w-2.5" />
-          {data.sub.stepId}
-        </span>
+      <div className="flex items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1">
+          <span className="inline-flex items-center gap-1 rounded border border-indigo-200/80 bg-[#EEF2FF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700">
+            <GitBranch className="h-2.5 w-2.5" />
+            {data.sub.stepId}
+          </span>
+          {pattern === "PARALLEL_FANOUT" && (
+            <span className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-[#EEF2FF] px-1 py-0.5 font-mono text-[9px] font-semibold text-indigo-700">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-600" />
+              PARALLEL
+            </span>
+          )}
+          {pattern === "CONDITIONAL_LOOP" && (
+            <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-[#FFFBEB] px-1 py-0.5 font-mono text-[9px] font-semibold text-amber-800">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
+              LOOP
+            </span>
+          )}
+        </div>
         <span className="font-mono text-[10px] text-zinc-400">
           {compactRef}
         </span>
@@ -420,10 +561,12 @@ function LeafNode({ data }) {
   if (data.leafType === "stack") {
     return (
       <div
-        className={`w-[260px] rounded-lg border bg-white p-3 transition-colors ${
-          data.isSelected
-            ? "border-[#18181B] ring-2 ring-[#18181B]/10"
-            : "border-[#E4E4E7] hover:border-zinc-300"
+        className={`w-[260px] rounded-lg border bg-white p-3 transition-all duration-300 ${
+          data.isDimmed
+            ? "border-[#E4E4E7] opacity-45"
+            : data.isSelected
+              ? "border-[#18181B] ring-2 ring-[#18181B]/10"
+              : "border-[#E4E4E7] hover:border-zinc-300"
         }`}
       >
         <Handle
@@ -451,10 +594,12 @@ function LeafNode({ data }) {
 
   return (
     <div
-      className={`w-[268px] rounded-lg border bg-white p-3 transition-colors ${
-        data.isSelected
-          ? "border-[#18181B] ring-2 ring-[#18181B]/10"
-          : "border-[#E4E4E7] hover:border-zinc-300"
+      className={`w-[268px] rounded-lg border bg-white p-3 transition-all duration-300 ${
+        data.isDimmed
+          ? "border-[#E4E4E7] opacity-45"
+          : data.isSelected
+            ? "border-[#18181B] ring-2 ring-[#18181B]/10"
+            : "border-[#E4E4E7] hover:border-zinc-300"
       }`}
     >
       <Handle
@@ -537,8 +682,12 @@ function applyDagreLayout(nodes, hierarchyEdges) {
 }
 
 function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) {
-  const { fitView } = useReactFlow();
+  const { fitView, setCenter } = useReactFlow();
   const layers = useMemo(() => resolveArchitecturalLayers(project), [project]);
+  const traceSequence = useMemo(
+    () => buildTraceSequence(layers, project),
+    [layers, project]
+  );
 
   const [expandedLayers, setExpandedLayers] = useState(() => new Set(["layer-0"]));
   const [expandedSubs, setExpandedSubs] = useState(() => new Set(["sub-0-0"]));
@@ -546,7 +695,13 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
   const [inspectorTab, setInspectorTab] = useState("Overview");
   const [showRiskHeatmap, setShowRiskHeatmap] = useState(false);
   const [isTracing, setIsTracing] = useState(false);
-  const [traceIndex, setTraceIndex] = useState(-1);
+  const [isPaused, setIsPaused] = useState(false);
+  const [traceCursor, setTraceCursor] = useState(-1);
+
+  const activeTraceStep =
+    isTracing && traceCursor >= 0 && traceCursor < traceSequence.length
+      ? traceSequence[traceCursor]
+      : null;
 
   useEffect(() => {
     setExpandedLayers(new Set(["layer-0"]));
@@ -554,15 +709,18 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
     setSelectedInfo(null);
     setInspectorTab("Overview");
     setIsTracing(false);
-    setTraceIndex(-1);
+    setIsPaused(false);
+    setTraceCursor(-1);
   }, [project?.id]);
 
+  // Fit view on manual expand/collapse (only when NOT actively tracing)
   useEffect(() => {
+    if (isTracing) return;
     const timer = setTimeout(() => {
       fitView({ padding: 0.14, duration: 250 });
     }, 45);
     return () => clearTimeout(timer);
-  }, [expandedLayers, expandedSubs, project?.id, fitView]);
+  }, [expandedLayers, expandedSubs, project?.id, isTracing, fitView]);
 
   const buildLayerInspector = useCallback(
     (layer, lIdx) => ({
@@ -580,28 +738,55 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
     []
   );
 
-  // Sequential Execution Flow Trace animation
+  // Sync auto-expand + Node Inspector whenever traceCursor changes
   useEffect(() => {
-    if (!isTracing || layers.length === 0) return;
+    if (!isTracing || !activeTraceStep) return;
 
-    const currentIdx = traceIndex < 0 ? 0 : traceIndex;
-    const layer = layers[currentIdx];
-    if (layer) {
-      setSelectedInfo(buildLayerInspector(layer, currentIdx));
-      setInspectorTab("Overview");
+    if (activeTraceStep.level === 1) {
+      setExpandedLayers((prev) => {
+        if (prev.has(activeTraceStep.nodeId)) return prev;
+        const next = new Set(prev);
+        next.add(activeTraceStep.nodeId);
+        return next;
+      });
+    } else if (activeTraceStep.level === 2 && activeTraceStep.parentLayerId) {
+      setExpandedLayers((prev) => {
+        if (prev.has(activeTraceStep.parentLayerId)) return prev;
+        const next = new Set(prev);
+        next.add(activeTraceStep.parentLayerId);
+        return next;
+      });
+      setExpandedSubs((prev) => {
+        if (prev.has(activeTraceStep.nodeId)) return prev;
+        const next = new Set(prev);
+        next.add(activeTraceStep.nodeId);
+        return next;
+      });
     }
 
+    if (activeTraceStep.inspector) {
+      setSelectedInfo(activeTraceStep.inspector);
+      setInspectorTab("Overview");
+    }
+  }, [isTracing, activeTraceStep]);
+
+  // Auto-advance timer during playback
+  useEffect(() => {
+    if (!isTracing || isPaused || traceSequence.length === 0) return;
+
     const timer = setTimeout(() => {
-      if (currentIdx + 1 < layers.length) {
-        setTraceIndex(currentIdx + 1);
+      if (traceCursor + 1 < traceSequence.length) {
+        setTraceCursor((c) => c + 1);
       } else {
         setIsTracing(false);
-        setTraceIndex(-1);
+        setIsPaused(false);
+        setTraceCursor(-1);
+        fitView({ padding: 0.14, duration: 350 });
       }
-    }, 1200);
+    }, 1500);
 
     return () => clearTimeout(timer);
-  }, [isTracing, traceIndex, layers, buildLayerInspector]);
+  }, [isTracing, isPaused, traceCursor, traceSequence.length, fitView]);
 
   const { nodes, edges } = useMemo(() => {
     const rawNodes = [];
@@ -613,6 +798,9 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
     const archetypeLabel =
       ARCHETYPE_LABELS[project?.domain_archetype] || project?.domain_archetype;
 
+    const tracedNodeId = activeTraceStep?.nodeId || null;
+    const tracedParentLayerId = activeTraceStep?.parentLayerId || null;
+
     rawNodes.push({
       id: rootId,
       type: "rootNode",
@@ -620,6 +808,8 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
         title: project?.title,
         archetypeLabel,
         criticScore,
+        isTraced: tracedNodeId === rootId,
+        isDimmed: Boolean(isTracing && tracedNodeId !== rootId),
         isSelected: selectedInfo?.nodeId === rootId,
         inspector: {
           nodeId: rootId,
@@ -646,7 +836,10 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
       const layerId = `layer-${lIdx}`;
       const isLayerExpanded = expandedLayers.has(layerId);
       const isLayerSelected = selectedInfo?.nodeId === layerId;
-      const isTraced = isTracing && traceIndex === lIdx;
+      const isTraced = tracedNodeId === layerId;
+      const isLayerDimmed = Boolean(
+        isTracing && !isTraced && tracedParentLayerId !== layerId
+      );
       const subList = layer.subComponents || [];
 
       rawNodes.push({
@@ -659,6 +852,7 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
           isExpanded: isLayerExpanded,
           isSelected: isLayerSelected,
           isTraced,
+          isDimmed: isLayerDimmed,
           showRiskHeatmap,
           onVerifyPage,
           inspector: buildLayerInspector(layer, lIdx),
@@ -667,7 +861,10 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
       });
 
       const isActiveBranch =
-        isTraced || isLayerSelected || selectedInfo?.parentLayerId === layerId;
+        isTraced ||
+        tracedParentLayerId === layerId ||
+        isLayerSelected ||
+        selectedInfo?.parentLayerId === layerId;
 
       hierarchyEdges.push({
         id: `e-${rootId}-${layerId}`,
@@ -709,14 +906,19 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
           const subId = `sub-${lIdx}-${sIdx}`;
           const isSubExpanded = expandedSubs.has(subId);
           const isSubSelected = selectedInfo?.nodeId === subId;
+          const isSubTraced = tracedNodeId === subId;
+          const isSubDimmed = Boolean(isTracing && !isSubTraced);
 
           rawNodes.push({
             id: subId,
             type: "subComponentNode",
             data: {
               sub,
+              pattern: detectExecutionPattern(sub),
               isExpanded: isSubExpanded,
               isSelected: isSubSelected,
+              isTraced: isSubTraced,
+              isDimmed: isSubDimmed,
               inspector: {
                 nodeId: subId,
                 parentLayerId: layerId,
@@ -739,9 +941,10 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
             source: layerId,
             target: subId,
             type: "default",
+            animated: isSubTraced,
             style: {
-              stroke: isSubSelected ? "#18181B" : "#D4D4D8",
-              strokeWidth: isSubSelected ? 2 : 1.25,
+              stroke: isSubTraced || isSubSelected ? "#18181B" : "#D4D4D8",
+              strokeWidth: isSubTraced || isSubSelected ? 2.25 : 1.25,
             },
           });
 
@@ -778,6 +981,7 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
                 leafType: "flow",
                 workflowDetail: sub.workflowDetail,
                 csMechanic: sub.csMechanic,
+                isDimmed: Boolean(isTracing && tracedNodeId !== subId),
                 isSelected: selectedInfo?.nodeId === flowLeafId,
                 inspector: {
                   nodeId: flowLeafId,
@@ -802,6 +1006,7 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
               data: {
                 leafType: "stack",
                 techUsed: sub.techUsed || [],
+                isDimmed: Boolean(isTracing && tracedNodeId !== subId),
                 isSelected: selectedInfo?.nodeId === stackLeafId,
                 inspector: {
                   nodeId: stackLeafId,
@@ -856,10 +1061,26 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
     selectedInfo,
     showRiskHeatmap,
     isTracing,
-    traceIndex,
+    activeTraceStep,
     onVerifyPage,
     buildLayerInspector,
   ]);
+
+  // Smooth camera tracking onto each active trace node
+  useEffect(() => {
+    if (!isTracing || !activeTraceStep) return;
+    const targetNode = nodes.find((n) => n.id === activeTraceStep.nodeId);
+    if (!targetNode) return;
+
+    const timer = setTimeout(() => {
+      setCenter(targetNode.position.x + 132, targetNode.position.y + 52, {
+        zoom: 0.92,
+        duration: 450,
+      });
+    }, 60);
+
+    return () => clearTimeout(timer);
+  }, [isTracing, activeTraceStep, nodes, setCenter]);
 
   const linkedQuestions = useMemo(() => {
     if (!selectedInfo) return [];
@@ -868,7 +1089,8 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
 
   const handleNodeClick = useCallback((_event, node) => {
     setIsTracing(false);
-    setTraceIndex(-1);
+    setIsPaused(false);
+    setTraceCursor(-1);
 
     if (node.type === "layerNode") {
       setExpandedLayers((prev) => {
@@ -928,9 +1150,12 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
   const handleToggleTrace = () => {
     if (isTracing) {
       setIsTracing(false);
-      setTraceIndex(-1);
+      setIsPaused(false);
+      setTraceCursor(-1);
+      fitView({ padding: 0.14, duration: 300 });
     } else {
-      setTraceIndex(0);
+      setTraceCursor(0);
+      setIsPaused(false);
       setIsTracing(true);
     }
   };
@@ -1025,6 +1250,90 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
           <Background color="#E4E4E7" gap={20} size={1.2} />
           <Controls showInteractive={false} />
         </ReactFlow>
+
+        {/* Floating Trace Control Pill */}
+        {isTracing && activeTraceStep && (
+          <div className="absolute bottom-4 left-4 z-10 flex w-[420px] max-w-[calc(100%-2rem)] flex-col gap-2 rounded-xl border border-[#E4E4E7] bg-white/95 p-3.5 shadow-lg backdrop-blur-md">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="shrink-0 rounded bg-[#18181B] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+                  Step {traceCursor + 1}/{traceSequence.length}
+                </span>
+                <span className="truncate font-display text-xs font-bold text-[#09090B]">
+                  {activeTraceStep.label}
+                </span>
+              </div>
+              {activeTraceStep.pattern === "PARALLEL_FANOUT" && (
+                <span className="shrink-0 rounded border border-indigo-200 bg-[#EEF2FF] px-1.5 py-0.5 font-mono text-[9px] font-semibold text-indigo-700">
+                  PARALLEL
+                </span>
+              )}
+              {activeTraceStep.pattern === "CONDITIONAL_LOOP" && (
+                <span className="shrink-0 rounded border border-amber-200 bg-[#FFFBEB] px-1.5 py-0.5 font-mono text-[9px] font-semibold text-amber-800">
+                  LOOP
+                </span>
+              )}
+            </div>
+
+            <p className="line-clamp-1 text-[11px] text-[#52525B]">
+              {activeTraceStep.summary}
+            </p>
+
+            <div className="flex items-center gap-1.5 pt-0.5">
+              <button
+                type="button"
+                disabled={traceCursor <= 0}
+                onClick={() => {
+                  setIsPaused(true);
+                  setTraceCursor((c) => Math.max(0, c - 1));
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-[#E4E4E7] bg-white px-2 py-1 text-[11px] font-medium text-[#09090B] hover:bg-zinc-50 disabled:opacity-40"
+              >
+                <ChevronLeft className="h-3 w-3" />
+                Prev
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsPaused((p) => !p)}
+                className="inline-flex items-center gap-1 rounded-md bg-[#18181B] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-zinc-800"
+              >
+                {isPaused ? (
+                  <>
+                    <Play className="h-3 w-3" />
+                    Resume
+                  </>
+                ) : (
+                  <>
+                    <Pause className="h-3 w-3" />
+                    Pause
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={traceCursor + 1 >= traceSequence.length}
+                onClick={() => {
+                  setIsPaused(true);
+                  setTraceCursor((c) =>
+                    Math.min(traceSequence.length - 1, c + 1)
+                  );
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-[#E4E4E7] bg-white px-2 py-1 text-[11px] font-medium text-[#09090B] hover:bg-zinc-50 disabled:opacity-40"
+              >
+                Next
+                <ChevronRight className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleTrace}
+                className="ml-auto inline-flex items-center gap-1 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-2 py-1 text-[11px] font-medium text-[#52525B] hover:text-[#09090B]"
+              >
+                <Square className="h-2.5 w-2.5 fill-current" />
+                Stop
+              </button>
+            </div>
+          </div>
+        )}
 
         {selectedInfo && (
           <aside className="absolute bottom-4 right-4 top-4 z-10 flex w-80 max-w-[calc(100%-2rem)] flex-col overflow-hidden rounded-xl border border-[#E4E4E7] bg-white/95 shadow-lg backdrop-blur-md">
