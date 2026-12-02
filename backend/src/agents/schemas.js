@@ -1,5 +1,14 @@
 import { z } from "zod";
 
+export const SubComponentSchema = z.object({
+  stepId: z.string().min(1),
+  name: z.string().min(1),
+  workflowDetail: z.string().min(1),
+  techUsed: z.array(z.string()).min(1),
+  csMechanic: z.string().optional().default(""),
+  pageCitation: z.string().min(1),
+});
+
 export const ArchitecturalLayerSchema = z.object({
   layerName: z.string().min(1),
   roleSummary: z.string().min(1),
@@ -14,6 +23,7 @@ export const ArchitecturalLayerSchema = z.object({
       })
     )
     .min(1),
+  subComponents: z.array(SubComponentSchema).min(2).max(4),
   keyBottleneck: z.string().min(1),
 });
 

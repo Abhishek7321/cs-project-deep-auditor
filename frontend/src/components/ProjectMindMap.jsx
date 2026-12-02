@@ -3,6 +3,7 @@ import {
   Background,
   Controls,
   Handle,
+  MarkerType,
   Position,
   ReactFlow,
   ReactFlowProvider,
@@ -16,12 +17,14 @@ import {
   Cpu,
   FileSearch,
   Flame,
+  GitBranch,
   Layers,
   MapPin,
   Play,
   RotateCcw,
   ShieldCheck,
   Square,
+  Workflow,
   X,
 } from "lucide-react";
 
@@ -30,14 +33,6 @@ const ARCHETYPE_LABELS = {
   FULLSTACK_WEB_MOBILE: "FULL-STACK",
   CYBERSECURITY: "SECURITY",
   SYSTEMS_IOT: "SYSTEMS / IOT",
-};
-
-const PILLAR_DOTS = {
-  DSA: { label: "DSA", dot: "bg-indigo-500", text: "text-indigo-700" },
-  DBMS: { label: "DBMS", dot: "bg-emerald-500", text: "text-emerald-700" },
-  OS: { label: "OS", dot: "bg-amber-500", text: "text-amber-700" },
-  "Computer Networks": { label: "CN", dot: "bg-sky-500", text: "text-sky-700" },
-  Security: { label: "SEC", dot: "bg-red-500", text: "text-red-700" },
 };
 
 function mapFullPillarToShort(fullPillar) {
@@ -69,7 +64,56 @@ function isCriticalBottleneck(text) {
   );
 }
 
-function matchQuestionsToInspector(questions, { pillars = [], technologies = [], pageCitation = "" }) {
+function synthesizeSubComponents(layer, layerIndex) {
+  const stepPrefix = `${layerIndex + 1}`;
+  const csList = Array.isArray(layer.csPillarsInvolved)
+    ? layer.csPillarsInvolved
+    : [];
+  const techs = Array.isArray(layer.technologies) ? layer.technologies : [];
+
+  if (csList.length >= 2) {
+    return csList.slice(0, 4).map((cs, sIdx) => ({
+      stepId: `${stepPrefix}.${sIdx + 1}`,
+      name: cs.specificConcept,
+      workflowDetail: cs.briefHow,
+      techUsed: techs.length > 0 ? techs : ["Core Module"],
+      csMechanic: `${cs.pillar} · ${cs.specificConcept}`,
+      pageCitation: layer.pageCitation || "Page 1",
+    }));
+  }
+
+  const firstCs = csList[0];
+  return [
+    {
+      stepId: `${stepPrefix}.1`,
+      name: firstCs?.specificConcept || `${layer.layerName} Execution`,
+      workflowDetail:
+        firstCs?.briefHow ||
+        layer.roleSummary ||
+        `Processes ${layer.layerName} inputs and transforms state.`,
+      techUsed: techs.slice(0, 3).length > 0 ? techs.slice(0, 3) : ["Core Module"],
+      csMechanic: firstCs
+        ? `${firstCs.pillar} · ${firstCs.specificConcept}`
+        : "Pipeline Execution",
+      pageCitation: layer.pageCitation || "Page 1",
+    },
+    {
+      stepId: `${stepPrefix}.2`,
+      name: "Error Handling & Bottleneck Guard",
+      workflowDetail:
+        layer.keyBottleneck ||
+        "Validates outputs and manages synchronization across downstream stages.",
+      techUsed: techs.slice(1, 4).length > 0 ? techs.slice(1, 4) : techs.slice(0, 2),
+      csMechanic: "Resilience & Throughput Control",
+      pageCitation: layer.pageCitation || "Page 1",
+    },
+  ];
+}
+
+function matchQuestionsToInspector(
+  questions,
+  { pillars = [], technologies = [], pageCitation = "" }
+) {
   if (!Array.isArray(questions) || questions.length === 0) return [];
   const pageNums = [...(pageCitation || "").matchAll(/page\s*(\d+)/gi)].map(
     (m) => m[1]
@@ -87,7 +131,8 @@ function matchQuestionsToInspector(questions, { pillars = [], technologies = [],
     for (const p of pillars) {
       if (
         qPillar === p ||
-        (p === "Security" && (qPillar === "Domain Tech" || qPillar === "Authorship Trap"))
+        (p === "Security" &&
+          (qPillar === "Domain Tech" || qPillar === "Authorship Trap"))
       ) {
         score += 3;
       }
@@ -111,13 +156,19 @@ function matchQuestionsToInspector(questions, { pillars = [], technologies = [],
 }
 
 /**
- * Resolves blueprint.architecturalLayers, or deterministically synthesizes
- * 3-5 adaptive layers from architectureFlow + domain_analysis for older Neon records.
+ * Resolves blueprint.architecturalLayers (including backward-compatible synthesis
+ * of subComponents for older saved reports in Neon DB).
  */
 export function resolveArchitecturalLayers(project) {
   const existing = project?.blueprint?.architecturalLayers;
   if (Array.isArray(existing) && existing.length > 0) {
-    return existing;
+    return existing.map((layer, idx) => ({
+      ...layer,
+      subComponents:
+        Array.isArray(layer.subComponents) && layer.subComponents.length > 0
+          ? layer.subComponents
+          : synthesizeSubComponents(layer, idx),
+    }));
   }
 
   const blueprint = project?.blueprint || {};
@@ -147,9 +198,9 @@ export function resolveArchitecturalLayers(project) {
     const firstMech = pillarSource?.mechanismsUsed?.[0];
     const techSlice = techStack.slice(idx * 2, idx * 2 + 2);
 
-    return {
+    const baseLayer = {
       layerName: name,
-      roleSummary: `Functional pipeline stage handling ${name.toLowerCase()} in ${blueprint.title || "this system"}.`,
+      roleSummary: `Handles ${name.toLowerCase()} inside the system pipeline.`,
       pageCitation: pillarSource?.whereUsed || "Page 1",
       technologies: techSlice.length > 0 ? techSlice : techStack.slice(0, 2),
       csPillarsInvolved: [
@@ -166,13 +217,18 @@ export function resolveArchitecturalLayers(project) {
         pillarSource?.bottlenecksAndRisks?.[0] ||
         "Potential throughput or synchronization bottleneck under concurrent load.",
     };
+
+    return {
+      ...baseLayer,
+      subComponents: synthesizeSubComponents(baseLayer, idx),
+    };
   });
 }
 
 function RootNode({ data }) {
   return (
     <div
-      className={`w-[268px] rounded-lg border border-[#E4E4E7] border-l-4 border-l-[#18181B] bg-white p-3.5 transition-colors ${
+      className={`w-[260px] rounded-lg border border-[#E4E4E7] border-l-4 border-l-[#18181B] bg-white p-3.5 transition-colors ${
         data.isSelected ? "ring-2 ring-[#18181B]/15" : ""
       }`}
     >
@@ -191,7 +247,7 @@ function RootNode({ data }) {
         {data.title}
       </p>
       <p className="mt-1.5 font-mono text-[10px] text-zinc-400">
-        Select layer to inspect mechanics
+        4-Level Architecture &amp; Workflow Graph
       </p>
       <Handle
         type="source"
@@ -222,19 +278,25 @@ function LayerNode({ data }) {
 
   return (
     <div
-      className={`relative w-[268px] rounded-lg border bg-white p-3.5 pr-5 transition-all ${borderClass}`}
+      className={`relative w-[264px] rounded-lg border bg-white p-3.5 pr-5 transition-all ${borderClass}`}
     >
       <Handle
         type="target"
         position={Position.Left}
         className="!h-2 !w-2 !border-white !bg-zinc-400"
       />
+      <Handle
+        id="seq-in"
+        type="target"
+        position={Position.Top}
+        className="!opacity-0"
+      />
 
       <div className="flex items-center justify-between gap-2">
         <span className="rounded bg-[#18181B] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
           {data.seqLabel}
         </span>
-        {data.showRiskHeatmap && hasBottleneck && (
+        {data.showRiskHeatmap && hasBottleneck ? (
           <span
             className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold ${
               isCritical
@@ -243,6 +305,10 @@ function LayerNode({ data }) {
             }`}
           >
             ! BOTTLENECK
+          </span>
+        ) : (
+          <span className="font-mono text-[10px] text-zinc-400">
+            {data.subCount} steps
           </span>
         )}
       </div>
@@ -269,21 +335,65 @@ function LayerNode({ data }) {
         </button>
       </div>
 
-      <div className="mt-2 flex flex-wrap gap-1">
-        {(data.layer.technologies || []).slice(0, 3).map((tech, idx) => (
-          <span
-            key={idx}
-            className="rounded border border-[#E4E4E7] bg-[#FAFAFA] px-1.5 py-0.5 font-mono text-[10px] text-[#52525B]"
-          >
-            {tech}
-          </span>
-        ))}
-        {(data.layer.technologies || []).length > 3 && (
-          <span className="font-mono text-[10px] text-zinc-400">
-            +{data.layer.technologies.length - 3}
-          </span>
-        )}
+      <span
+        className={`absolute -right-2.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border font-mono text-[11px] font-semibold transition-colors ${
+          data.isExpanded
+            ? "border-[#18181B] bg-[#18181B] text-white"
+            : "border-[#E4E4E7] bg-white text-[#52525B]"
+        }`}
+      >
+        {data.isExpanded ? "−" : "+"}
+      </span>
+
+      <Handle type="source" position={Position.Right} className="!opacity-0" />
+      <Handle
+        id="seq-out"
+        type="source"
+        position={Position.Bottom}
+        className="!opacity-0"
+      />
+    </div>
+  );
+}
+
+function SubComponentNode({ data }) {
+  const compactRef = formatCompactCitation(data.sub.pageCitation);
+
+  return (
+    <div
+      className={`relative w-[256px] rounded-lg border bg-white p-3 pr-5 transition-colors ${
+        data.isSelected
+          ? "border-[#18181B] ring-2 ring-[#18181B]/10"
+          : data.isExpanded
+            ? "border-zinc-400"
+            : "border-[#E4E4E7] hover:border-zinc-300"
+      }`}
+    >
+      <Handle
+        type="target"
+        position={Position.Left}
+        className="!h-1.5 !w-1.5 !border-white !bg-zinc-400"
+      />
+      <Handle
+        id="seq-in"
+        type="target"
+        position={Position.Top}
+        className="!opacity-0"
+      />
+
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1 rounded border border-indigo-200/80 bg-[#EEF2FF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700">
+          <GitBranch className="h-2.5 w-2.5" />
+          {data.sub.stepId}
+        </span>
+        <span className="font-mono text-[10px] text-zinc-400">
+          {compactRef}
+        </span>
       </div>
+
+      <p className="mt-1.5 line-clamp-2 font-display text-[11px] font-semibold leading-snug text-[#09090B]">
+        {data.sub.name}
+      </p>
 
       <span
         className={`absolute -right-2.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border font-mono text-[11px] font-semibold transition-colors ${
@@ -295,9 +405,11 @@ function LayerNode({ data }) {
         {data.isExpanded ? "−" : "+"}
       </span>
 
+      <Handle type="source" position={Position.Right} className="!opacity-0" />
       <Handle
+        id="seq-out"
         type="source"
-        position={Position.Right}
+        position={Position.Bottom}
         className="!opacity-0"
       />
     </div>
@@ -305,10 +417,10 @@ function LayerNode({ data }) {
 }
 
 function LeafNode({ data }) {
-  if (data.leafType === "tech") {
+  if (data.leafType === "stack") {
     return (
       <div
-        className={`w-[248px] rounded-lg border bg-white p-2.5 transition-colors ${
+        className={`w-[260px] rounded-lg border bg-white p-3 transition-colors ${
           data.isSelected
             ? "border-[#18181B] ring-2 ring-[#18181B]/10"
             : "border-[#E4E4E7] hover:border-zinc-300"
@@ -319,12 +431,12 @@ function LeafNode({ data }) {
           position={Position.Left}
           className="!h-1.5 !w-1.5 !border-white !bg-zinc-400"
         />
-        <div className="flex items-center gap-1.5 font-mono text-[10px] font-medium uppercase tracking-wider text-[#52525B]">
+        <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#52525B]">
           <Cpu className="h-3 w-3 text-zinc-400" />
-          Stack
+          MICRO-STACK
         </div>
         <div className="mt-1.5 flex flex-wrap gap-1">
-          {data.technologies.map((t, i) => (
+          {(data.techUsed || []).map((t, i) => (
             <span
               key={i}
               className="rounded border border-[#E4E4E7] bg-[#FAFAFA] px-1.5 py-0.5 font-mono text-[10px] text-[#09090B]"
@@ -337,11 +449,9 @@ function LeafNode({ data }) {
     );
   }
 
-  const dotMeta = PILLAR_DOTS[data.csItem.pillar] || PILLAR_DOTS.DSA;
-
   return (
     <div
-      className={`w-[248px] rounded-lg border bg-white p-2.5 transition-colors ${
+      className={`w-[268px] rounded-lg border bg-white p-3 transition-colors ${
         data.isSelected
           ? "border-[#18181B] ring-2 ring-[#18181B]/10"
           : "border-[#E4E4E7] hover:border-zinc-300"
@@ -352,17 +462,18 @@ function LeafNode({ data }) {
         position={Position.Left}
         className="!h-1.5 !w-1.5 !border-white !bg-zinc-400"
       />
-      <div className="flex items-center gap-1.5">
-        <span className={`h-2 w-2 rounded-full ${dotMeta.dot}`} />
-        <span
-          className={`font-mono text-[10px] font-semibold uppercase tracking-wider ${dotMeta.text}`}
-        >
-          {dotMeta.label}
-        </span>
+      <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-700">
+        <Workflow className="h-3 w-3 text-emerald-600" />
+        FLOW / MECHANISM
       </div>
-      <p className="mt-1 text-[11px] font-medium leading-snug text-[#09090B]">
-        {data.csItem.specificConcept}
+      <p className="mt-1 line-clamp-3 text-[11px] leading-relaxed text-[#09090B]">
+        {data.workflowDetail}
       </p>
+      {data.csMechanic && (
+        <span className="mt-1.5 inline-block rounded border border-[#E4E4E7] bg-[#FAFAFA] px-1.5 py-0.5 font-mono text-[10px] text-[#52525B]">
+          {data.csMechanic}
+        </span>
+      )}
     </div>
   );
 }
@@ -370,20 +481,32 @@ function LeafNode({ data }) {
 const NODE_TYPES = {
   rootNode: RootNode,
   layerNode: LayerNode,
+  subComponentNode: SubComponentNode,
   leafNode: LeafNode,
 };
 
-function applyDagreLayout(nodes, edges) {
+function applyDagreLayout(nodes, hierarchyEdges) {
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: "LR", nodesep: 38, ranksep: 115, marginx: 32, marginy: 32 });
+  g.setGraph({ rankdir: "LR", nodesep: 34, ranksep: 105, marginx: 32, marginy: 32 });
 
   for (const node of nodes) {
-    const height = node.type === "leafNode" ? 72 : node.type === "layerNode" ? 136 : 112;
-    const width = node.type === "leafNode" ? 248 : 268;
+    let width = 264;
+    let height = 110;
+    if (node.type === "rootNode") {
+      width = 260;
+      height = 112;
+    } else if (node.type === "subComponentNode") {
+      width = 256;
+      height = 84;
+    } else if (node.type === "leafNode") {
+      width = 268;
+      height = 96;
+    }
     g.setNode(node.id, { width, height });
   }
-  for (const edge of edges) {
+
+  for (const edge of hierarchyEdges) {
     g.setEdge(edge.source, edge.target);
   }
 
@@ -391,8 +514,18 @@ function applyDagreLayout(nodes, edges) {
 
   return nodes.map((node) => {
     const pos = g.node(node.id);
-    const height = node.type === "leafNode" ? 72 : node.type === "layerNode" ? 136 : 112;
-    const width = node.type === "leafNode" ? 248 : 268;
+    let width = 264;
+    let height = 110;
+    if (node.type === "rootNode") {
+      width = 260;
+      height = 112;
+    } else if (node.type === "subComponentNode") {
+      width = 256;
+      height = 84;
+    } else if (node.type === "leafNode") {
+      width = 268;
+      height = 96;
+    }
     return {
       ...node,
       position: {
@@ -408,6 +541,7 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
   const layers = useMemo(() => resolveArchitecturalLayers(project), [project]);
 
   const [expandedLayers, setExpandedLayers] = useState(() => new Set(["layer-0"]));
+  const [expandedSubs, setExpandedSubs] = useState(() => new Set(["sub-0-0"]));
   const [selectedInfo, setSelectedInfo] = useState(null);
   const [inspectorTab, setInspectorTab] = useState("Overview");
   const [showRiskHeatmap, setShowRiskHeatmap] = useState(false);
@@ -416,6 +550,7 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
 
   useEffect(() => {
     setExpandedLayers(new Set(["layer-0"]));
+    setExpandedSubs(new Set(["sub-0-0"]));
     setSelectedInfo(null);
     setInspectorTab("Overview");
     setIsTracing(false);
@@ -425,9 +560,9 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
   useEffect(() => {
     const timer = setTimeout(() => {
       fitView({ padding: 0.14, duration: 250 });
-    }, 40);
+    }, 45);
     return () => clearTimeout(timer);
-  }, [expandedLayers, project?.id, fitView]);
+  }, [expandedLayers, expandedSubs, project?.id, fitView]);
 
   const buildLayerInspector = useCallback(
     (layer, lIdx) => ({
@@ -437,8 +572,8 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
       technologies: layer.technologies || [],
       pillars: (layer.csPillarsInvolved || []).map((c) => c.pillar),
       overview: layer.roleSummary,
-      csMechanics: (layer.csPillarsInvolved || [])
-        .map((c) => `[${c.pillar}] ${c.specificConcept}\n${c.briefHow}`)
+      csMechanics: (layer.subComponents || [])
+        .map((s) => `[${s.stepId}] ${s.name}\n${s.workflowDetail}`)
         .join("\n\n"),
       bottlenecks: [layer.keyBottleneck],
     }),
@@ -470,7 +605,8 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
 
   const { nodes, edges } = useMemo(() => {
     const rawNodes = [];
-    const rawEdges = [];
+    const hierarchyEdges = [];
+    const sequentialEdges = [];
 
     const rootId = "root";
     const criticScore = project?.academic_critique?.criticAudit?.overallScore;
@@ -496,7 +632,7 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
             "End-to-end reconstructed CS project architecture.",
           csMechanics:
             project?.blueprint?.architectureFlow ||
-            "Click any functional layer node to inspect underlying CS mechanics.",
+            "Click any functional layer node to inspect micro-workflows.",
           bottlenecks:
             project?.academic_critique?.academicGaps || [
               "Review individual architectural layers for specific bottlenecks.",
@@ -508,9 +644,10 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
 
     layers.forEach((layer, lIdx) => {
       const layerId = `layer-${lIdx}`;
-      const isExpanded = expandedLayers.has(layerId);
+      const isLayerExpanded = expandedLayers.has(layerId);
       const isLayerSelected = selectedInfo?.nodeId === layerId;
       const isTraced = isTracing && traceIndex === lIdx;
+      const subList = layer.subComponents || [];
 
       rawNodes.push({
         id: layerId,
@@ -518,7 +655,8 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
         data: {
           layer,
           seqLabel: String(lIdx + 1).padStart(2, "0"),
-          isExpanded,
+          subCount: subList.length,
+          isExpanded: isLayerExpanded,
           isSelected: isLayerSelected,
           isTraced,
           showRiskHeatmap,
@@ -531,7 +669,7 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
       const isActiveBranch =
         isTraced || isLayerSelected || selectedInfo?.parentLayerId === layerId;
 
-      rawEdges.push({
+      hierarchyEdges.push({
         id: `e-${rootId}-${layerId}`,
         source: rootId,
         target: layerId,
@@ -543,86 +681,177 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
         },
       });
 
-      if (isExpanded) {
-        const techLeafId = `${layerId}-tech`;
-        rawNodes.push({
-          id: techLeafId,
-          type: "leafNode",
-          data: {
-            leafType: "tech",
-            technologies: layer.technologies || [],
-            isSelected: selectedInfo?.nodeId === techLeafId,
-            inspector: {
-              nodeId: techLeafId,
-              parentLayerId: layerId,
-              title: `${layer.layerName} · Stack`,
-              pageCitation: layer.pageCitation,
-              technologies: layer.technologies || [],
-              pillars: (layer.csPillarsInvolved || []).map((c) => c.pillar),
-              overview: layer.roleSummary,
-              csMechanics: (layer.csPillarsInvolved || [])
-                .map((c) => `[${c.pillar}] ${c.specificConcept}: ${c.briefHow}`)
-                .join("\n\n"),
-              bottlenecks: [layer.keyBottleneck],
-            },
+      // Sequential dashed flow edge between Level 1 layers (01 -> 02 -> 03...)
+      if (lIdx > 0) {
+        sequentialEdges.push({
+          id: `seq-layer-${lIdx - 1}-${lIdx}`,
+          source: `layer-${lIdx - 1}`,
+          sourceHandle: "seq-out",
+          target: layerId,
+          targetHandle: "seq-in",
+          type: "straight",
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            width: 12,
+            height: 12,
+            color: "#A1A1AA",
           },
-          position: { x: 0, y: 0 },
-        });
-        rawEdges.push({
-          id: `e-${layerId}-${techLeafId}`,
-          source: layerId,
-          target: techLeafId,
-          type: "default",
           style: {
-            stroke: selectedInfo?.nodeId === techLeafId ? "#18181B" : "#E4E4E7",
-            strokeWidth: selectedInfo?.nodeId === techLeafId ? 2 : 1.25,
+            stroke: "#A1A1AA",
+            strokeWidth: 1.25,
+            strokeDasharray: "4 4",
           },
         });
+      }
 
-        (layer.csPillarsInvolved || []).forEach((csItem, cIdx) => {
-          const csLeafId = `${layerId}-cs-${cIdx}`;
+      if (isLayerExpanded) {
+        subList.forEach((sub, sIdx) => {
+          const subId = `sub-${lIdx}-${sIdx}`;
+          const isSubExpanded = expandedSubs.has(subId);
+          const isSubSelected = selectedInfo?.nodeId === subId;
+
           rawNodes.push({
-            id: csLeafId,
-            type: "leafNode",
+            id: subId,
+            type: "subComponentNode",
             data: {
-              leafType: "cs",
-              csItem,
-              isSelected: selectedInfo?.nodeId === csLeafId,
+              sub,
+              isExpanded: isSubExpanded,
+              isSelected: isSubSelected,
               inspector: {
-                nodeId: csLeafId,
+                nodeId: subId,
                 parentLayerId: layerId,
-                title: `[${csItem.pillar}] ${csItem.specificConcept}`,
-                pageCitation: layer.pageCitation,
-                technologies: layer.technologies || [],
-                pillars: [csItem.pillar],
-                overview: layer.roleSummary,
-                csMechanics: csItem.briefHow,
+                title: `[${sub.stepId}] ${sub.name}`,
+                pageCitation: sub.pageCitation || layer.pageCitation,
+                technologies: sub.techUsed || [],
+                pillars: (layer.csPillarsInvolved || []).map((c) => c.pillar),
+                overview: sub.workflowDetail,
+                csMechanics: sub.csMechanic
+                  ? `${sub.csMechanic}\n\n${sub.workflowDetail}`
+                  : sub.workflowDetail,
                 bottlenecks: [layer.keyBottleneck],
               },
             },
             position: { x: 0, y: 0 },
           });
-          rawEdges.push({
-            id: `e-${layerId}-${csLeafId}`,
+
+          hierarchyEdges.push({
+            id: `e-${layerId}-${subId}`,
             source: layerId,
-            target: csLeafId,
+            target: subId,
             type: "default",
             style: {
-              stroke: selectedInfo?.nodeId === csLeafId ? "#18181B" : "#E4E4E7",
-              strokeWidth: selectedInfo?.nodeId === csLeafId ? 2 : 1.25,
+              stroke: isSubSelected ? "#18181B" : "#D4D4D8",
+              strokeWidth: isSubSelected ? 2 : 1.25,
             },
           });
+
+          if (sIdx > 0) {
+            sequentialEdges.push({
+              id: `seq-sub-${lIdx}-${sIdx - 1}-${sIdx}`,
+              source: `sub-${lIdx}-${sIdx - 1}`,
+              sourceHandle: "seq-out",
+              target: subId,
+              targetHandle: "seq-in",
+              type: "straight",
+              markerEnd: {
+                type: MarkerType.ArrowClosed,
+                width: 10,
+                height: 10,
+                color: "#CBD5E1",
+              },
+              style: {
+                stroke: "#CBD5E1",
+                strokeWidth: 1.2,
+                strokeDasharray: "3 3",
+              },
+            });
+          }
+
+          if (isSubExpanded) {
+            const flowLeafId = `leaf-${lIdx}-${sIdx}-flow`;
+            const stackLeafId = `leaf-${lIdx}-${sIdx}-stack`;
+
+            rawNodes.push({
+              id: flowLeafId,
+              type: "leafNode",
+              data: {
+                leafType: "flow",
+                workflowDetail: sub.workflowDetail,
+                csMechanic: sub.csMechanic,
+                isSelected: selectedInfo?.nodeId === flowLeafId,
+                inspector: {
+                  nodeId: flowLeafId,
+                  parentLayerId: layerId,
+                  title: `${sub.stepId} · Flow & Mechanism`,
+                  pageCitation: sub.pageCitation || layer.pageCitation,
+                  technologies: sub.techUsed || [],
+                  pillars: (layer.csPillarsInvolved || []).map((c) => c.pillar),
+                  overview: sub.workflowDetail,
+                  csMechanics: sub.csMechanic
+                    ? `${sub.csMechanic}\n\n${sub.workflowDetail}`
+                    : sub.workflowDetail,
+                  bottlenecks: [layer.keyBottleneck],
+                },
+              },
+              position: { x: 0, y: 0 },
+            });
+
+            rawNodes.push({
+              id: stackLeafId,
+              type: "leafNode",
+              data: {
+                leafType: "stack",
+                techUsed: sub.techUsed || [],
+                isSelected: selectedInfo?.nodeId === stackLeafId,
+                inspector: {
+                  nodeId: stackLeafId,
+                  parentLayerId: layerId,
+                  title: `${sub.stepId} · Micro-Stack`,
+                  pageCitation: sub.pageCitation || layer.pageCitation,
+                  technologies: sub.techUsed || [],
+                  pillars: (layer.csPillarsInvolved || []).map((c) => c.pillar),
+                  overview: sub.workflowDetail,
+                  csMechanics: `Technologies: ${(sub.techUsed || []).join(", ")}`,
+                  bottlenecks: [layer.keyBottleneck],
+                },
+              },
+              position: { x: 0, y: 0 },
+            });
+
+            hierarchyEdges.push({
+              id: `e-${subId}-${flowLeafId}`,
+              source: subId,
+              target: flowLeafId,
+              type: "default",
+              style: {
+                stroke: selectedInfo?.nodeId === flowLeafId ? "#18181B" : "#E4E4E7",
+                strokeWidth: selectedInfo?.nodeId === flowLeafId ? 2 : 1.25,
+              },
+            });
+
+            hierarchyEdges.push({
+              id: `e-${subId}-${stackLeafId}`,
+              source: subId,
+              target: stackLeafId,
+              type: "default",
+              style: {
+                stroke: selectedInfo?.nodeId === stackLeafId ? "#18181B" : "#E4E4E7",
+                strokeWidth: selectedInfo?.nodeId === stackLeafId ? 2 : 1.25,
+              },
+            });
+          }
         });
       }
     });
 
     return {
-      nodes: applyDagreLayout(rawNodes, rawEdges),
-      edges: rawEdges,
+      nodes: applyDagreLayout(rawNodes, hierarchyEdges),
+      edges: [...hierarchyEdges, ...sequentialEdges],
     };
   }, [
     layers,
     expandedLayers,
+    expandedSubs,
     project,
     selectedInfo,
     showRiskHeatmap,
@@ -640,6 +869,7 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
   const handleNodeClick = useCallback((_event, node) => {
     setIsTracing(false);
     setTraceIndex(-1);
+
     if (node.type === "layerNode") {
       setExpandedLayers((prev) => {
         const next = new Set(prev);
@@ -650,7 +880,18 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
         }
         return next;
       });
+    } else if (node.type === "subComponentNode") {
+      setExpandedSubs((prev) => {
+        const next = new Set(prev);
+        if (next.has(node.id)) {
+          next.delete(node.id);
+        } else {
+          next.add(node.id);
+        }
+        return next;
+      });
     }
+
     if (node.data?.inspector) {
       setSelectedInfo(node.data.inspector);
       setInspectorTab("Overview");
@@ -658,13 +899,29 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
   }, []);
 
   const allExpanded =
-    layers.length > 0 && layers.every((_, idx) => expandedLayers.has(`layer-${idx}`));
+    layers.length > 0 &&
+    layers.every((layer, lIdx) => {
+      if (!expandedLayers.has(`layer-${lIdx}`)) return false;
+      return (layer.subComponents || []).every((_, sIdx) =>
+        expandedSubs.has(`sub-${lIdx}-${sIdx}`)
+      );
+    });
 
   const handleToggleExpandAll = () => {
     if (allExpanded) {
       setExpandedLayers(new Set());
+      setExpandedSubs(new Set());
     } else {
-      setExpandedLayers(new Set(layers.map((_, idx) => `layer-${idx}`)));
+      const nextLayers = new Set();
+      const nextSubs = new Set();
+      layers.forEach((layer, lIdx) => {
+        nextLayers.add(`layer-${lIdx}`);
+        (layer.subComponents || []).forEach((_, sIdx) => {
+          nextSubs.add(`sub-${lIdx}-${sIdx}`);
+        });
+      });
+      setExpandedLayers(nextLayers);
+      setExpandedSubs(nextSubs);
     }
   };
 
@@ -688,10 +945,10 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
           <Layers className="h-4 w-4 text-[#09090B]" />
           <div>
             <h3 className="font-display text-sm font-bold text-[#09090B]">
-              System &amp; CS-Lens Architecture Map
+              4-Level System &amp; CS-Lens Workflow Graph
             </h3>
             <p className="text-[11px] text-[#52525B]">
-              Click any functional layer to expand CS mechanics; select a node to inspect citations &amp; viva probes
+              Expand functional layers → micro-workflows → execution mechanics &amp; stack
             </p>
           </div>
         </div>
@@ -705,7 +962,11 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
                 : "border-[#E4E4E7] bg-white text-[#09090B] hover:bg-zinc-50"
             }`}
           >
-            <Flame className={`h-3.5 w-3.5 ${showRiskHeatmap ? "text-rose-600" : "text-[#52525B]"}`} />
+            <Flame
+              className={`h-3.5 w-3.5 ${
+                showRiskHeatmap ? "text-rose-600" : "text-[#52525B]"
+              }`}
+            />
             Risk Heatmap
           </button>
           <button
@@ -747,7 +1008,7 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
         </div>
       </div>
 
-      <div className="relative h-[580px] w-full bg-[#FAFAFA] lg:h-[640px]">
+      <div className="relative h-[600px] w-full bg-[#FAFAFA] lg:h-[660px]">
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -757,7 +1018,7 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
           style={{ backgroundColor: "#fafafa" }}
           fitView
           fitViewOptions={{ padding: 0.14 }}
-          minZoom={0.35}
+          minZoom={0.3}
           maxZoom={1.6}
           proOptions={{ hideAttribution: true }}
         >
@@ -765,7 +1026,6 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
           <Controls showInteractive={false} />
         </ReactFlow>
 
-        {/* Tabbed Node Inspector Drawer with Viva Probes */}
         {selectedInfo && (
           <aside className="absolute bottom-4 right-4 top-4 z-10 flex w-80 max-w-[calc(100%-2rem)] flex-col overflow-hidden rounded-xl border border-[#E4E4E7] bg-white/95 shadow-lg backdrop-blur-md">
             <div className="flex items-start justify-between gap-2 border-b border-[#E4E4E7] px-4 py-3">
@@ -836,7 +1096,7 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
                   )}
                   <div>
                     <span className="font-mono text-[10px] font-medium uppercase tracking-wider text-[#52525B]">
-                      Functional Role
+                      Workflow / Role Detail
                     </span>
                     <p className="mt-1 text-xs leading-relaxed text-[#52525B]">
                       {selectedInfo.overview}
@@ -848,7 +1108,7 @@ function MindMapCanvas({ project, questions = [], onJumpToXRay, onVerifyPage }) 
               {inspectorTab === "CS Mechanics" && (
                 <div>
                   <span className="font-mono text-[10px] font-medium uppercase tracking-wider text-[#52525B]">
-                    Underlying CS Mechanics
+                    Micro-Workflows &amp; CS Mechanics
                   </span>
                   <p className="mt-1.5 whitespace-pre-line text-xs leading-relaxed text-[#09090B]">
                     {selectedInfo.csMechanics}

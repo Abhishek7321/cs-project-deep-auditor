@@ -23,7 +23,7 @@ Inspect BOTH the attached PDF document (including architecture diagrams, ER sche
 Strict Requirements:
 - domainArchetype MUST be one of: "AI_ML_LLM", "FULLSTACK_WEB_MOBILE", "CYBERSECURITY", "SYSTEMS_IOT".
 - Extract 3 to 5 adaptive architecturalLayers dynamically reflecting the project's ACTUAL pipeline/modules (e.g., for ML: "Data Ingestion & Scraper", "Feature & Sentiment Engine", "ML Inference Core", "UI / Dashboard"; never force rigid Frontend/Backend boxes onto ML/IoT/CLI projects).
-- Every architecturalLayer MUST ground its pageCitation in [PAGE X] and map concrete csPillarsInvolved (pillar strictly in ["DSA", "DBMS", "OS", "Computer Networks", "Security"]) with specificConcept and 1-sentence briefHow.
+- Every architecturalLayer MUST ground its pageCitation in [PAGE X], map concrete csPillarsInvolved (pillar strictly in ["DSA", "DBMS", "OS", "Computer Networks", "Security"]) with specificConcept and 1-sentence briefHow, AND decompose into 2 to 4 concrete subComponents (micro-workflows, internal modules, or inter-agent/inter-service communication steps with stepId like "1.1", "1.2", workflowDetail, techUsed[], csMechanic, and pageCitation).
 - Extract concrete parameters, hyperparameters, thresholds, schemas, or mathematical formulas in extractedParametersOrFormulas.
 - Every item in explicitClaims MUST include an exact pageCitation (e.g., "Page 12, Section 3.2, Figure 4").
 - Identify concrete academicGaps (missing baselines, lack of ablation studies, unverified latency/accuracy claims, dataset leakage risks, or missing threat models).
@@ -43,6 +43,16 @@ Return ONLY valid JSON matching:
       "technologies": ["..."],
       "csPillarsInvolved": [
         { "pillar": "DSA|DBMS|OS|Computer Networks|Security", "specificConcept": "...", "briefHow": "..." }
+      ],
+      "subComponents": [
+        {
+          "stepId": "1.1",
+          "name": "Micro-workflow or module name",
+          "workflowDetail": "How data flows, communicates, or transforms inside this micro-step",
+          "techUsed": ["exact function, file, model, or library"],
+          "csMechanic": "CS fundamental applied here",
+          "pageCitation": "Page X, Section Y"
+        }
       ],
       "keyBottleneck": "..."
     }
